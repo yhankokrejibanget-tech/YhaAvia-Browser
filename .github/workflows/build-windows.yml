@@ -1,0 +1,77 @@
+name: Build Windows (with window-size fix)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apply window-size fix
+        shell: bash
+        run: |
+          python - <<'PY'
+          p = "src-tauri/src/lib.rs"
+          s = open(p, encoding="utf-8").read()
+          old = """            let init_w = 1440.0;
+                      let init_h = 900.0;
+
+                      let main_win = WindowBuilder::new(app, "main")
+                          .title("Zerion")
+                          .inner_size(init_w, init_h)
+                          .min_inner_size(940.0, 620.0)
+                          .decorations(false)
+                          .resizable(true)
+                          .build()?;
+          """
+          new = """            // Clamp the default window size to the usable screen area.
+                      let mut init_w: f64 = 1440.0;
+                      let mut init_h: f64 = 900.0;
+                      let mut min_w: f64 = 940.0;
+                      let mut min_h: f64 = 620.0;
+                      if let Ok(Some(mon)) = app.primary_monitor() {
+                          let scale = mon.scale_factor().max(1.0);
+                          let work = mon.work_area();
+                          let avail_w = work.size.width as f64 / scale;
+                          let avail_h = work.size.height as f64 / scale;
+                          init_w = init_w.min(avail_w);
+                          init_h = init_h.min(avail_h);
+                          min_w = min_w.min(init_w);
+                          min_h = min_h.min(init_h);
+                      }
+
+                      let main_win = WindowBuilder::new(app, "main")
+                          .title("Zerion")
+                          .inner_size(init_w, init_h)
+                          .min_inner_size(min_w, min_h)
+                          .decorations(false)
+                          .resizable(true)
+                          .center()
+                          .build()?;
+          """
+          s = s.replace("\r\n", "\n")
+          assert old in s, "target code not found - upstream changed?"
+          open(p, "w", encoding="utf-8", newline="\n").write(s.replace(old, new))
+          print("fix applied")
+          PY
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Tauri CLI
+        run: npm install
+
+      - name: Build installer
+        run: npx tauri build --bundles nsis,msi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Zerion-windows-installers
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
